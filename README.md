@@ -48,15 +48,40 @@ Light theme by default — PDFs are usually white.
 
 ## Install
 
-Grab the build for your platform from the [latest release](https://github.com/ArcticGizmo/foldfinch/releases/latest).
-
 ### Windows
 
-Download `Foldfinch-win-Setup.exe` and run it.
+```powershell
+irm https://raw.githubusercontent.com/ArcticGizmo/foldfinch/main/install.ps1 | iex
+```
 
-- No admin rights required — installs to `%LocalAppData%\Foldfinch\`
-- Starts automatically after install
-- Adds a Start Menu shortcut and a standard uninstaller (Settings → Apps)
+That's the whole install. No admin rights (it lands in `%LocalAppData%\Foldfinch\`), a Start Menu
+shortcut and a normal uninstaller in Settings → Apps, and Foldfinch opens when it's done. Every update
+after this is in-app: **About → Check for updates**.
+
+What the script does, in order: resolves the latest release, fetches `SHA256SUMS.txt` and
+`Foldfinch-win-Setup.exe`, **checks the installer against the manifest and deletes it rather than run it
+on any mismatch**, then hands off to the installer. It's [`install.ps1`](install.ps1) in this repo — read
+it before piping it into your shell, the same as you should with any installer.
+
+Because PowerShell rather than a browser does the downloading, nothing is tagged with the
+mark-of-the-web — so this route never hits the **"Windows protected your PC"** SmartScreen wall.
+
+Pin a version instead of taking the latest:
+
+```powershell
+$env:FOLDFINCH_VERSION = '0.2.0'; irm https://raw.githubusercontent.com/ArcticGizmo/foldfinch/main/install.ps1 | iex
+```
+
+Prefer to click things: download `Foldfinch-win-Setup.exe` from the
+[latest release](https://github.com/ArcticGizmo/foldfinch/releases/latest) and run it — identical
+install, identical self-updates. A browser download *is* tagged with the mark-of-the-web, so SmartScreen
+shows the blue **"Windows protected your PC"** dialog; click **More info → Run anyway**, or use the
+one-liner above and skip it. To check the download against the release's `SHA256SUMS.txt` yourself:
+
+```powershell
+$want = (Select-String -Path SHA256SUMS.txt -Pattern 'Foldfinch-win-Setup.exe').Line.Split()[0]
+(Get-FileHash Foldfinch-win-Setup.exe -Algorithm SHA256).Hash -eq $want   # True
+```
 
 ### macOS (unsigned)
 
@@ -153,7 +178,9 @@ native assets are pulled in per-RID by the publish.
    git tag v0.2.0
    git push origin v0.2.0
    ```
-5. GitHub Actions builds, packs, and uploads the installers to the release page.
+5. GitHub Actions builds, packs, and uploads the installers to the release page, then a final
+   `checksums` job publishes `SHA256SUMS.txt` covering every asset (it fails the release if the Windows
+   Setup is missing or doesn't match the manifest). See [`docs/packaging.md`](docs/packaging.md).
 
 Users then get the new version via the in-app update check.
 

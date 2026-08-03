@@ -84,3 +84,73 @@ jobs:
         with:
           files: releases/*
           generate_release_notes: true
+
+  # SHA256SUMS.txt is what install.ps1 verifies Foldfinch-win-Setup.exe against before running it, so it
+  # has to describe exactly the bytes that were uploaded. Foldfinch publishes from a matrix, and each leg
+  # only ever sees its own runner's assets - so the manifest can't be built inside any single leg. This
+  # job runs once ALL legs have uploaded (`needs: release` waits for the whole matrix), pulls every asset
+  # back down, and hashes those exact bytes into one manifest covering every platform. That also lets
+  # macOS users verify their .pkg by hand, even though the one-liner installer is Windows-only.
+  checksums:
+    needs: release
+    runs-on: windows-latest
+    steps:
+      - name: Download all release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path releases | Out-Null
+          # Every asset the matrix legs uploaded. A re-run whose release already carries a SHA256SUMS.txt
+          # would pull that down too, so it's removed before hashing - otherwise the old manifest's bytes
+          # would be hashed into the new one.
+          gh release download $env:GITHUB_REF_NAME --dir releases
+          Remove-Item -LiteralPath (Join-Path releases 'SHA256SUMS.txt') -Force -ErrorAction SilentlyContinue
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Resolve-Path releases
+
+          # install.ps1 resolves this asset by name from the release metadata; a release without it can't be
+          # installed by the one-liner, so fail here rather than publishing a broken install path.
+          if (-not (Test-Path -LiteralPath (Join-Path $dir 'Foldfinch-win-Setup.exe'))) {
+            Write-Host '::error::Foldfinch-win-Setup.exe is missing - install.ps1 depends on it.'
+            exit 1
+          }
+
+          # Filtered with Where-Object, NOT -Exclude: Get-ChildItem silently IGNORES -Exclude when it is
+          # paired with -LiteralPath, so that spelling looks right and quietly does nothing.
+          $lines = Get-ChildItem -File -LiteralPath $dir |
+            Where-Object Name -ne 'SHA256SUMS.txt' | Sort-Object Name | ForEach-Object {
+            '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
+          }
+
+          # Written outside releases/ and moved in, so the manifest can never hash itself. LF-terminated
+          # lower-case hex in sha256sum's own format, so `sha256sum -c SHA256SUMS.txt` validates it as-is.
+          # -Force because a bare Move-Item onto an existing destination fails WITHOUT failing the step.
+          $manifest = Join-Path $dir 'SHA256SUMS.txt'
+          $tmp = Join-Path $env:RUNNER_TEMP 'SHA256SUMS.txt'
+          [System.IO.File]::WriteAllText($tmp, ($lines -join "`n") + "`n")
+          Move-Item -LiteralPath $tmp -Destination $manifest -Force
+
+          # The whole point of the manifest is that it describes the bytes being uploaded, so prove it here
+          # rather than leaving install.ps1's users to discover otherwise. This is the same comparison
+          # install.ps1 makes, run before anything is published.
+          $setup = Join-Path $dir 'Foldfinch-win-Setup.exe'
+          $want = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+          if (-not ((Get-Content -LiteralPath $manifest) -contains "$want  Foldfinch-win-Setup.exe")) {
+            Write-Host "::error::SHA256SUMS.txt does not match Foldfinch-win-Setup.exe ($want) - refusing to publish."
+            exit 1
+          }
+          Write-Host "Verified SHA256SUMS.txt describes Foldfinch-win-Setup.exe ($want)"
+
+          '### Published assets' | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          '```'                  | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          Get-Content -LiteralPath $manifest | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          '```'                  | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Upload SHA256SUMS.txt to the release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: releases/SHA256SUMS.txt
