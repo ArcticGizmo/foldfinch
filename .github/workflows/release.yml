@@ -108,6 +108,8 @@ jobs:
       - name: Download all release assets
         env:
           GH_TOKEN: ${{ github.token }}
+          # This job has no checkout, so gh can't infer the repo from a .git directory.
+          GH_REPO: ${{ github.repository }}
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Path releases | Out-Null
@@ -115,6 +117,8 @@ jobs:
           # would pull that down too, so it's removed before hashing - otherwise the old manifest's bytes
           # would be hashed into the new one.
           gh release download $env:GITHUB_REF_NAME --dir releases
+          # ErrorActionPreference doesn't cover native exit codes, so a failed download must stop the step here.
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Remove-Item -LiteralPath (Join-Path releases 'SHA256SUMS.txt') -Force -ErrorAction SilentlyContinue
 
       - name: Generate SHA256SUMS.txt
