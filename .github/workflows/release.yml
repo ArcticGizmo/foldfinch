@@ -18,6 +18,10 @@ permissions:
 # GitHub Release. A distinct channel suffixes every file apart. At runtime a null-channel UpdateManager
 # auto-detects the channel the build was made for, so the in-app updater needs no change. Windows keeps
 # the legacy `win` channel (its filenames are already unique).
+#
+# osx-x64 is cross-published and cross-packed on the arm64 macos-latest runner (`-r` on both dotnet
+# publish and vpk pack). GitHub has retired the Intel macos-13 image, and a leg pinned to a retired image
+# sits queued for 24h and is then cancelled.
 jobs:
   release:
     strategy:
@@ -32,7 +36,7 @@ jobs:
             rid: osx-arm64
             channel: osx-arm64
             mainExe: foldfinch
-          - os: macos-13
+          - os: macos-latest
             rid: osx-x64
             channel: osx-x64
             mainExe: foldfinch
@@ -69,6 +73,7 @@ jobs:
             --packTitle "Foldfinch" \
             --packVersion ${{ steps.version.outputs.VERSION }} \
             --channel ${{ matrix.channel }} \
+            --runtime ${{ matrix.rid }} \
             --packDir publish/ \
             --mainExe ${{ matrix.mainExe }} \
             --outputDir releases/
@@ -91,8 +96,13 @@ jobs:
   # job runs once ALL legs have uploaded (`needs: release` waits for the whole matrix), pulls every asset
   # back down, and hashes those exact bytes into one manifest covering every platform. That also lets
   # macOS users verify their .pkg by hand, even though the one-liner installer is Windows-only.
+  #
+  # `always()` because each leg uploads straight to the release, so a failed macOS leg still leaves a
+  # published Windows installer, and the one-liner needs its manifest. The job itself fails if the Windows
+  # Setup never made it up.
   checksums:
     needs: release
+    if: always()
     runs-on: windows-latest
     steps:
       - name: Download all release assets

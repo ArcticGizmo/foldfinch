@@ -13,7 +13,10 @@ Foldfinch ships as [Velopack](https://velopack.io/) installers for Windows and m
 3. The `Release` workflow (`.github/workflows/release.yml`) builds a self-contained publish for each
    RID (`win-x64`, `osx-arm64`, `osx-x64`), runs `vpk pack`, and uploads the installers to the
    GitHub Release for that tag.
-4. A final `checksums` job (`needs: release`) then publishes `SHA256SUMS.txt` (see below).
+   `osx-x64` is cross-built on the arm64 `macos-latest` runner, since GitHub has retired its Intel
+   `macos-13` image.
+4. A final `checksums` job (`needs: release`, `if: always()`) then publishes `SHA256SUMS.txt` (see
+   below). It runs even if a macOS leg fails, so the Windows one-liner keeps working.
 
 Native PDFium/SkiaSharp binaries are pulled in per-RID by the self-contained publish, so each
 platform's installer carries the right ones.
@@ -29,7 +32,8 @@ irm https://raw.githubusercontent.com/ArcticGizmo/foldfinch/main/install.ps1 | i
 
 It resolves the latest release, fetches `SHA256SUMS.txt` + `Foldfinch-win-Setup.exe`, verifies the
 installer against the manifest (deleting it rather than running it on any mismatch), then hands off to
-Velopack's setup. Downloading via PowerShell rather than a browser skips the mark-of-the-web, so it
+Velopack's setup. For a release with no `SHA256SUMS.txt` it verifies against the SHA-256 `digest`
+GitHub records for the asset instead; with neither, it refuses to install. Downloading via PowerShell rather than a browser skips the mark-of-the-web, so it
 avoids the SmartScreen "Windows protected your PC" dialog. Pin a version with
 `$env:FOLDFINCH_VERSION = '0.2.0'` before the pipe, or a fork with `$env:FOLDFINCH_REPO`.
 

@@ -60,7 +60,7 @@ after this is in-app: **About → Check for updates**.
 
 What the script does, in order: resolves the latest release, fetches `SHA256SUMS.txt` and
 `Foldfinch-win-Setup.exe`, **checks the installer against the manifest and deletes it rather than run it
-on any mismatch**, then hands off to the installer. It's [`install.ps1`](install.ps1) in this repo — read
+on any mismatch** (a release without a manifest is checked against the SHA-256 digest GitHub records for the asset), then hands off to the installer. It's [`install.ps1`](install.ps1) in this repo — read
 it before piping it into your shell, the same as you should with any installer.
 
 Because PowerShell rather than a browser does the downloading, nothing is tagged with the

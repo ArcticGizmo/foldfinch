@@ -4,7 +4,8 @@
 
 .DESCRIPTION
     Downloads the Velopack installer (Foldfinch-win-Setup.exe) for a GitHub release, verifies it against
-    the SHA256SUMS.txt published alongside it, and runs it. Everything after this - every subsequent
+    the SHA256SUMS.txt published alongside it (or, for a release without one, against the SHA-256 digest
+    GitHub records for the asset), and runs it. Everything after this - every subsequent
     update - is in-app: open Foldfinch, go to About -> Check for updates.
 
     Designed to be run as a one-liner:
@@ -75,10 +76,10 @@ function Install-Foldfinch {
     $tag     = $release.tag_name
     Write-Host "Installing Foldfinch $tag" -ForegroundColor Cyan
 
-    # Both assets are looked up in the release metadata rather than by guessing a URL, so a release that
-    # is missing one fails here with a clear reason instead of downloading a 404 page.
-    $setupUrl = Get-AssetUrl -Release $release -Name $SetupAsset
-    $sumsUrl  = Get-AssetUrl -Release $release -Name $SumsAsset
+    # Assets are looked up in the release metadata rather than by guessing a URL, so a release that is
+    # missing the installer fails here with a clear reason instead of downloading a 404 page.
+    $setup     = Get-Asset -Release $release -Name $SetupAsset
+    $sumsAsset = $release.assets | Where-Object { $_.name -eq $SumsAsset } | Select-Object -First 1
 
     $work = Join-Path ([System.IO.Path]::GetTempPath()) ("foldfinch-install-" + [guid]::NewGuid().ToString('N').Substring(0, 12))
     New-Item -ItemType Directory -Path $work | Out-Null
@@ -90,27 +91,38 @@ function Install-Foldfinch {
         # behaviour on plain Windows PowerShell 5.1, so this is the normal path, not a 7.x edge case. Skip the
         # decode and [string]$raw stringifies the array to "55 49 102 ..." instead, so no hash line ever
         # matches and every install fails the checksum lookup.
-        $raw   = (Invoke-WebRequest -Uri $sumsUrl -UseBasicParsing).Content
-        $sums  = if ($raw -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($raw) } else { [string]$raw }
-        $want  = Get-ExpectedHash -Sums $sums -Name $SetupAsset -Tag $tag
+        #
+        # A release whose checksums job never ran (e.g. a matrix leg failed, so the job was skipped) has no
+        # manifest. GitHub hashes every asset itself on upload and reports it as `digest`, which pins the
+        # same bytes, so that is the fallback - never "nothing to check".
+        if ($sumsAsset) {
+            $raw    = (Invoke-WebRequest -Uri $sumsAsset.browser_download_url -UseBasicParsing).Content
+            $sums   = if ($raw -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($raw) } else { [string]$raw }
+            $want   = Get-ExpectedHash -Sums $sums -Name $SetupAsset -Tag $tag
+            $source = $SumsAsset
+        }
+        else {
+            $want   = Get-AssetDigest -Asset $setup -Tag $tag -Release $release
+            $source = 'GitHub asset digest'
+        }
 
-        $setup = Join-Path $work $SetupAsset
-        Save-File -Uri $setupUrl -OutFile $setup -Label $SetupAsset
+        $setupPath = Join-Path $work $SetupAsset
+        Save-File -Uri $setup.browser_download_url -OutFile $setupPath -Label $SetupAsset
 
         # --- Verify ------------------------------------------------------------------------------------
         # A mismatch means the bytes on disk are not the bytes that were released: a truncated or corrupted
         # transfer, a proxy that rewrote the payload, or tampering. Never install either way.
-        $got = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash
+        $got = (Get-FileHash -LiteralPath $setupPath -Algorithm SHA256).Hash
         if ($got -ne $want) {
-            Remove-Item -LiteralPath $setup -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $setupPath -Force -ErrorAction SilentlyContinue
             throw @"
 Checksum mismatch for $SetupAsset - refusing to install.
-  expected  $want
+  expected  $want  ($source)
   actual    $got
 The download has been deleted. Retry; if it keeps failing, report it at $(Get-RepoUrl $Repo)/issues.
 "@
         }
-        Write-Host "  SHA-256 verified  $($want.ToLowerInvariant())" -ForegroundColor DarkGray
+        Write-Host "  SHA-256 verified  $($want.ToLowerInvariant())  ($source)" -ForegroundColor DarkGray
 
         # --- Install -----------------------------------------------------------------------------------
         # Velopack's installer needs no admin rights: it installs to %LocalAppData%\Foldfinch, registers the
@@ -121,7 +133,7 @@ The download has been deleted. Retry; if it keeps failing, report it at $(Get-Re
         # closed Foldfinch, hanging the one-liner. Waiting on the Setup process's own handle instead returns
         # as soon as the install itself is finished.
         Write-Host 'Running the installer...'
-        $psi = [System.Diagnostics.ProcessStartInfo]::new($setup)
+        $psi = [System.Diagnostics.ProcessStartInfo]::new($setupPath)
         $psi.UseShellExecute = $true   # explicit: the default differs between Windows PowerShell and 7.x
         $proc = [System.Diagnostics.Process]::Start($psi)
         if (-not $proc) { throw "Could not start $SetupAsset." }
@@ -177,18 +189,33 @@ function Get-FoldfinchRelease {
     }
 }
 
-function Get-AssetUrl {
+function Get-Asset {
     param($Release, [string] $Name)
 
     $asset = $Release.assets | Where-Object { $_.name -eq $Name } | Select-Object -First 1
     if (-not $asset) {
         throw @"
-Release $($Release.tag_name) has no $Name asset, so this installer can't verify or install it.
-Releases from before checksums were published predate this script - install $($Release.tag_name) by hand
-from $($Release.html_url), or re-run without -Version to take the latest release.
+Release $($Release.tag_name) has no $Name asset, so this installer can't install it.
+Install $($Release.tag_name) by hand from $($Release.html_url), or re-run without -Version to take the
+latest release.
 "@
     }
-    return $asset.browser_download_url
+    return $asset
+}
+
+# GitHub's own SHA-256 of an uploaded asset, from the release metadata ("sha256:<64 hex>"). Older GitHub
+# Enterprise servers omit the field; with neither it nor a manifest there is nothing trustworthy to compare
+# against, so it throws rather than installing unverified.
+function Get-AssetDigest {
+    param($Asset, [string] $Tag, $Release)
+
+    if ([string]$Asset.digest -match '^sha256:([0-9a-fA-F]{64})$') {
+        return $Matches[1].ToUpperInvariant()   # Get-FileHash returns upper-case hex
+    }
+    throw @"
+Release $Tag has no SHA256SUMS.txt and GitHub reports no digest for $($Asset.name), so the download can't
+be verified. Install it by hand from $($Release.html_url).
+"@
 }
 
 # Pulls the one line for $Name out of a sha256sum-format manifest ("<64 hex>  <filename>"). A manifest

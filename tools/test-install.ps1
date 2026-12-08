@@ -58,6 +58,26 @@ Check 'tolerates the binary-mode asterisk marker' `
 CheckThrows 'throws when the asset is not listed' `
     { Get-ExpectedHash -Sums "$hash  something-else.exe" -Name 'Foldfinch-win-Setup.exe' -Tag 'v0.2.0' } 'no entry for'
 
+Write-Host "`n=== Get-AssetDigest (fallback when a release has no SHA256SUMS.txt) ===" -ForegroundColor Cyan
+$release = [pscustomobject]@{ tag_name = 'v0.2.0'; html_url = 'https://example.invalid/release' }
+
+Check 'pulls the hex out of a sha256: digest' `
+    ((Get-AssetDigest -Asset ([pscustomobject]@{ name = 'Foldfinch-win-Setup.exe'; digest = "sha256:$hash" }) -Tag 'v0.2.0' -Release $release) -eq $hash.ToUpperInvariant())
+
+CheckThrows 'throws when GitHub reports no digest' `
+    { Get-AssetDigest -Asset ([pscustomobject]@{ name = 'Foldfinch-win-Setup.exe' }) -Tag 'v0.2.0' -Release $release } "can't"
+
+CheckThrows 'throws on a non-sha256 digest' `
+    { Get-AssetDigest -Asset ([pscustomobject]@{ name = 'Foldfinch-win-Setup.exe'; digest = "md5:$('c' * 32)" }) -Tag 'v0.2.0' -Release $release } "can't"
+
+Write-Host "`n=== Get-Asset ===" -ForegroundColor Cyan
+$withAssets = [pscustomobject]@{
+    tag_name = 'v0.2.0'; html_url = 'https://example.invalid/release'
+    assets   = @([pscustomobject]@{ name = 'Foldfinch-win-Setup.exe'; browser_download_url = 'https://example.invalid/setup.exe' })
+}
+Check 'returns the named asset' ((Get-Asset -Release $withAssets -Name 'Foldfinch-win-Setup.exe').browser_download_url -eq 'https://example.invalid/setup.exe')
+CheckThrows 'throws when the asset is missing' { Get-Asset -Release $withAssets -Name 'nope.exe' } 'has no nope.exe asset'
+
 Write-Host "`n=== Get-RepoUrl ===" -ForegroundColor Cyan
 Check 'builds the repo URL' ((Get-RepoUrl 'ArcticGizmo/foldfinch') -eq 'https://github.com/ArcticGizmo/foldfinch')
 
